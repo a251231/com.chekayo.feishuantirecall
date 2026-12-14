@@ -5,20 +5,24 @@
 name: pr-check
 
 on:
+  push:
+    branches: [main, libxposed-api-102-migration]
   pull_request:
     branches: [main, libxposed-api-102-migration]
+  workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: pr-check-${{ github.event.pull_request.number }}
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   gate:
     name: 门禁检查
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45   # 防卡死长跑(此前 PR#15 出现 1.5h 挂起 run)
     steps:
@@ -41,6 +45,7 @@ jobs:
   build:
     name: 编译验证 (unsigned, 不发布)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -76,3 +81,9 @@ jobs:
             tests/recall/RecallAuditRegressionTest.java
           java -cp "$CP" com.chekayo.feishuantirecall.RecallBehaviorTest
           java -cp "$CP" com.chekayo.feishuantirecall.RecallAuditRegressionTest
+      - name: Upload test APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: feishu-antirecall-apk
+          path: feishu-antirecall.apk
+          retention-days: 7
