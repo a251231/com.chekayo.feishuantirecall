@@ -20,7 +20,7 @@
 
 Android（Xposed/LSPosed 模块，包名 `com.chekayo.feishuantirecall`）：
 
-仓库版本为 **1.8.20**（API 102 为 **1.8.20-api102**）。更新说明：[legacy](version.json) · [API 102](version-api102.json) · [文档索引](docs/README.md)。
+仓库版本为 **1.8.21**（API 102 为 **1.8.21-api102**）。更新说明：[legacy](version.json) · [API 102](version-api102.json) · [文档索引](docs/README.md)。
 
 | 功能 | 说明 |
 |---|---|
