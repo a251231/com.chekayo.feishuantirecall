@@ -1,10 +1,3 @@
-# 统一发布 bot（支持两种零阻力发版方式）：
-#   方式 A（纯网页 / 手机浏览器一键发版）：
-#     网页合入 PR 后 → Actions → publish → Run workflow（填更新说明或留空自动汇总提交）
-#     → 云端自动递增 5 处版本号 → 双包编译+正式签名+纯净度+299项单测 → 回写 main 并打 tag → GitHub + 插件市场 + TG 三端同步发布
-#   方式 B（本地打 tag 推送）：
-#     push tag(<vc>-<vn> 或 <1000+vc>-<vn>-api102) → 云端双包构建签名校验 → 三端同步发布
-#
 # 安全约束:
 #   1. 触发仅为写权限维护者的 tag push 与手动 workflow_dispatch（外部 fork PR 永远拿不到任何 secrets）
 #   2. 不使用 pull_request_target; 第三方 action 全部钉 commit SHA; 显式最小 permissions
@@ -27,7 +20,7 @@ on:
         default: ''
         type: string
       dry_run:
-        description: '演练模式 (勾选=仅编译验签跑单测不改分支不发版；不勾选=正式自动升版并三端发布)'
+        description: '演练模式：只构建、验签和测试，不改分支或发布。Fork 仅发布到自己的 GitHub Release。'
         required: false
         default: false
         type: boolean
@@ -45,10 +38,12 @@ concurrency:
 
 jobs:
   publish:
-    name: 同源双包构建签名并三端发布
+    name: 构建、验签与发布
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    env:
+      OFFICIAL: ${{ github.repository == 'haikow/com.chekayo.feishuantirecall' && !github.event.repository.fork }}
     permissions:
       contents: write
       id-token: write
@@ -154,16 +149,37 @@ jobs:
           [ -x "$SDKM" ] || SDKM="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -1)"
           "$SDKM" "build-tools;34.0.0" "platforms;android-34" "ndk;27.2.12479018" >/dev/null
 
-      - name: Decode signing key
+      - name: Prepare official signing key
+        if: env.OFFICIAL == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/release.keystore
-          chmod 600 /tmp/release.keystore
-          echo "KEYSTORE=/tmp/release.keystore" >> "$GITHUB_ENV"
+          : "${KEYSTORE_BASE64:?正式发布必须配置 KEYSTORE_BASE64}"
+          umask 077
+          keystore="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          test -s "$keystore"
+          echo "KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "EXPECT_SIG=0cc1410f036279be41e112726687480a92e9f0a3bb5bfae09c9a23c4a764ccfd" >> "$GITHUB_ENV"
+
+      - name: Prepare fork test signing key
+        if: env.OFFICIAL == 'false'
+        shell: bash
+        run: |
+          umask 077
+          keystore="$RUNNER_TEMP/fork.keystore"
+          keytool -genkeypair -keystore "$keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname 'CN=FeishuKit Fork Test'
+          fingerprint=$(keytool -exportcert -keystore "$keystore" -storepass android \
+            -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          echo "KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "EXPECT_SIG=$fingerprint" >> "$GITHUB_ENV"
 
       - name: Build & verify signed legacy + api102 packages (fail-closed)
-        env:
-          EXPECT_SIG: 0cc1410f036279be41e112726687480a92e9f0a3bb5bfae09c9a23c4a764ccfd
         run: |
+          : "${EXPECT_SIG:?未指定签名证书指纹}"
+          test -s "$KEYSTORE"
           mkdir -p dist
           if [ "${{ steps.meta.outputs.line }}" = legacy ]; then
             LEGACY_OUT="dist/feishukit-${{ steps.meta.outputs.base_vn }}-legacy.apk"
@@ -176,13 +192,20 @@ jobs:
           fi
           ls -lh dist/
 
-      - name: Run unit & regression tests before 3-channel publish
+      - name: Run unit & regression tests
         run: |
           bash scripts/ci/run_unit_tests.sh "$GITHUB_WORKSPACE"
 
       - name: Generate release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          bash scripts/ci/gen_notes.sh "${{ steps.meta.outputs.tag }}" dist/ > dist/RELEASE_NOTES.md
+          {
+            if [ "$OFFICIAL" = false ]; then
+              printf '> **Fork 测试版**：本次构建使用独立的临时签名，不能覆盖安装官方版或其他构建批次的 APK。\n\n'
+            fi
+            bash scripts/ci/gen_notes.sh "$TAG" dist/
+          } > dist/RELEASE_NOTES.md
           cat dist/RELEASE_NOTES.md
 
       - name: Commit version bump & push tag to main
@@ -214,11 +237,16 @@ jobs:
           VN: ${{ steps.meta.outputs.vn }}
           SUMMARY: ${{ steps.meta.outputs.summary }}
         run: |
+          title="${VN} · ${SUMMARY}"
+          if [ "$OFFICIAL" = false ]; then title="FeishuKit ${VN}（Fork 测试版）"; fi
+          update_notes=false
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
-              -t "${VN} · ${SUMMARY}" \
+              -t "$title" \
               -F dist/RELEASE_NOTES.md \
               ${{ steps.meta.outputs.line == 'api102' && '--prerelease' || '' }}
+          elif [ "$OFFICIAL" = false ]; then
+            update_notes=true
           fi
           uploaded=0
           for i in 1 2 3 4 5; do
@@ -226,9 +254,12 @@ jobs:
             sleep $((i*2))
           done
           if [ "$uploaded" -ne 1 ]; then echo "APK upload failed after retries" >&2; exit 1; fi
+          if [ "$update_notes" = true ]; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --title "$title" --notes-file dist/RELEASE_NOTES.md
+          fi
 
       - name: Publish (market repo via PAT)
-        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+        if: ${{ env.OFFICIAL == 'true' && (github.event_name == 'push' || !inputs.dry_run) }}
         env:
           GH_TOKEN: ${{ secrets.MARKET_PAT }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -244,7 +275,7 @@ jobs:
           fi
 
       - name: Publish (Telegram dual-package)
-        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+        if: ${{ env.OFFICIAL == 'true' && (github.event_name == 'push' || !inputs.dry_run) }}
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -266,4 +297,4 @@ jobs:
       - name: Dry-run summary
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
-          echo "DRY-RUN 完成：目标 tag=${{ steps.meta.outputs.tag }} 同源双包构建、正式密钥验签、DEX纯净度校验与全量单测已全部通过，未改写 main 且未对外发布(dry_run=true)"
+          echo "DRY-RUN 完成：目标 tag=${{ steps.meta.outputs.tag }} 构建、验签与回归测试通过，未改写 main 且未对外发布。"

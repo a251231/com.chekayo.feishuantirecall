@@ -125,9 +125,10 @@ build.sh / build.ps1    一键构建（Linux / Windows）
 ## 发布自动化（GitHub Actions bot，2026-10 起）
 
 - **PR 即时检查**（`pr-check.yml`）：PR 一开即自动跑门禁（`scripts/pr_gate.sh` G1–G8，评论「🤖 自动审查」到 PR）+ 同源双包无私钥编译 + DEX API 纯净度静态校验（`scripts/ci/verify_dual_apks.sh`）+ 全量回归单测。维护者本地也可用 `scripts/review_pr.sh <PR号>` 一键隔离试合并与真机冒烟。
-- **统一发布**（`publish.yml`，支持纯网页一键发版与本地 tag 发版）：
-  - **纯网页一键发版（无需本地电脑）**：网页合入 PR 后 → 打开 **Actions → `publish` → `Run workflow`** → 填写更新说明（留空则自动汇总上次发版以来的提交标题；新版本号留空则自动末位 `+1`）→ 云端自动递增 5 处版本清单、双包编译签名与单测校验、回写 `main` 并打 tag、同步发布到 GitHub Release + 插件市场 + Telegram 频道置顶。
-  - **本地命令发版**：执行 `scripts/prepare_release.sh [新版本号] ["更新说明"] --push`（或直接 push `<vc>-<vn>` tag）同样触发云端三端发布。
+- **发布**（`publish.yml`）：从 `main` 运行 **Actions → publish → Run workflow**，或推送 `<vc>-<vn>` 标签。手动发新版时，版本号留空会自动递增末位；勾选 `dry_run` 只构建、验签和测试，不发布。
+  - **Fork 测试版**：无需配置上游密钥。每次运行生成独立测试证书，同一批次的两个 APK 使用相同证书并校验指纹。只发布到当前仓库的 GitHub Release，不同步插件市场或 Telegram。不同运行批次和官方版不能互相覆盖升级。
+  - **上游正式版**：仅 `haikow/com.chekayo.feishuantirecall` 使用 `KEYSTORE_BASE64` 和固定证书指纹，校验通过后同步 GitHub Release、插件市场和 Telegram。缺少密钥或指纹不符时停止发布。
+  - **补发已有标签**：从 `main` 手动运行，填写 `existing_tag`，如 `43-1.8.21`。工作流检出标签对应的代码，不移动标签或递增版本。Fork 补发成功后会替换同名 APK，并更新 Release 标题和说明。
 - 安全约束：发布 workflow 仅由 tag push / 手动触发；第三方 action 钉 commit SHA；不用 `pull_request_target`；fork PR 拿不到任何 secrets。
 
 > ⚠️ **私钥风险声明（2026-10 维护者决策）**：签名私钥以 `KEYSTORE_BASE64` 存于 GitHub Secrets。私钥上云后，GitHub 账号/PAT/恶意 workflow 任一失守 = 攻击者可签出通过本模块防篡改校验的"官方更新"，且该 key 无法更换（换了老用户断升级）。缓解：tag-only 触发 + 最小权限 + action 钉 SHA + 建议为 GitHub 账号启用 2FA。回退路径：删除 secrets 与 workflows 即恢复纯本地发布（本地全流程脚本保留于 `scripts/` 与维护者机器）。
