@@ -1,7 +1,7 @@
 # 安全约束:
 #   1. 触发仅为写权限维护者的 tag push 与手动 workflow_dispatch（外部 fork PR 永远拿不到任何 secrets）
 #   2. 不使用 pull_request_target; 第三方 action 全部钉 commit SHA; 显式最小 permissions
-#   3. 网页输入全部通过环境变量传入 Python，杜绝 shell 注入；双包编译/验签/单测全部通过后才向 main 提交版本号与 tag
+#   3. 网页输入全部通过环境变量传入 Python，杜绝 shell 注入；双包编译/验签/单测通过后才推送版本，fork 仅推送独立标签
 name: publish
 
 on:
@@ -25,7 +25,7 @@ on:
         default: false
         type: boolean
       existing_tag:
-        description: '重发已有 tag (仅补发历史 tag 时填，如 41-1.8.19；正常发新版请留空)'
+        description: '补发已有标签，官方如 43-1.8.21，fork 如 44-1.8.22-fork'
         required: false
         default: ''
         type: string
@@ -72,13 +72,23 @@ jobs:
             MODE="bump"
             CHECKOUT_REF="$REF_Full"
           fi
+          if [ "$MODE" = tag ]; then
+            pattern='^[0-9]+-[0-9]+\.[0-9]+\.[0-9]+(-api102)?$'
+            if [ "$OFFICIAL" = false ]; then
+              pattern='^[0-9]+-[0-9]+\.[0-9]+\.[0-9]+-fork$'
+            fi
+            if [[ ! "$CHECKOUT_REF" =~ $pattern ]]; then
+              echo "标签与发布渠道不匹配，请从 main 手动运行 publish 生成新版本。" >&2
+              exit 1
+            fi
+          fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
           echo "checkout_ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
           echo "MODE=$MODE CHECKOUT_REF=$CHECKOUT_REF"
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ steps.init.outputs.checkout_ref }}
+          ref: ${{ steps.init.outputs.mode == 'tag' && format('refs/tags/{0}', steps.init.outputs.checkout_ref) || steps.init.outputs.checkout_ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -97,6 +107,7 @@ jobs:
               EXTRA_ARGS+=(--allow-empty-changelog)
             fi
             python3 scripts/bump_version_files.py \
+              --repository "$GITHUB_REPOSITORY" \
               --version "$INPUT_NEW_VERSION" \
               --changelog "$INPUT_CHANGELOG" \
               "${EXTRA_ARGS[@]}" \
@@ -208,7 +219,7 @@ jobs:
           } > dist/RELEASE_NOTES.md
           cat dist/RELEASE_NOTES.md
 
-      - name: Commit version bump & push tag to main
+      - name: 提交版本快照并推送对应渠道的引用
         if: ${{ steps.init.outputs.mode == 'bump' && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -226,8 +237,9 @@ jobs:
           git commit -m "chore(release): v${VN} (vc ${VC} / api102 ${API102_VC})"
           git tag "$TAG"
           AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push origin HEAD:refs/heads/main
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push origin "refs/tags/${TAG}"
+          REFS=("refs/tags/${TAG}")
+          if [ "$OFFICIAL" = true ]; then REFS+=(HEAD:refs/heads/main); fi
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push --atomic origin "${REFS[@]}"
 
       - name: Publish (main repo)
         if: ${{ github.event_name == 'push' || !inputs.dry_run }}
@@ -239,12 +251,16 @@ jobs:
         run: |
           title="${VN} · ${SUMMARY}"
           if [ "$OFFICIAL" = false ]; then title="FeishuKit ${VN}（Fork 测试版）"; fi
+          RELEASE_ARGS=()
+          if [ "$OFFICIAL" = false ] || [ "${{ steps.meta.outputs.line }}" = api102 ]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
           update_notes=false
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
               -t "$title" \
               -F dist/RELEASE_NOTES.md \
-              ${{ steps.meta.outputs.line == 'api102' && '--prerelease' || '' }}
+              "${RELEASE_ARGS[@]}"
           elif [ "$OFFICIAL" = false ]; then
             update_notes=true
           fi
@@ -255,7 +271,7 @@ jobs:
           done
           if [ "$uploaded" -ne 1 ]; then echo "APK upload failed after retries" >&2; exit 1; fi
           if [ "$update_notes" = true ]; then
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --title "$title" --notes-file dist/RELEASE_NOTES.md
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$title" --notes-file dist/RELEASE_NOTES.md
           fi
 
       - name: Publish (market repo via PAT)

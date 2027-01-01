@@ -34,6 +34,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+BRANCH="$(git symbolic-ref --short HEAD)"
 META_FILE="$(mktemp)"
 trap 'rm -f "$META_FILE"' EXIT
 
@@ -56,6 +57,9 @@ bash scripts/ci/run_unit_tests.sh
 rm -rf build debug.keystore feishu-antirecall*.apk*
 
 echo "== [3/4] 提交版本变更并创建标签 ${TAG} =="
+if [[ "$TAG" == *-fork ]]; then
+  git switch --detach HEAD
+fi
 git add app/src/main/AndroidManifest.xml \
         app/src/main/java/com/chekayo/feishuantirecall/AntiRecall.java \
         app/src/main/java/com/chekayo/feishuantirecall/ModuleBuild.java \
@@ -63,12 +67,17 @@ git add app/src/main/AndroidManifest.xml \
 git commit -m "chore(release): v${FINAL_VN} (vc ${FINAL_VC} / api102 ${API102_VC})"
 git tag "$TAG"
 
-if [[ "$DO_PUSH" == "--push" ]]; then
-  echo "== [4/4] 推送主分支与标签 ${TAG}，触发 GitHub + 插件市场 + Telegram 三端发布 =="
-  git push origin HEAD
-  git push origin "$TAG"
+if [[ "$TAG" == *-fork ]]; then
+  git switch "$BRANCH"
+  REFS=("refs/tags/$TAG")
 else
-  echo "== [4/4] 已在本地准备好 commit 与标签 ${TAG}（未推送） =="
-  echo "确认无误后推送即可触发三端自动发布："
-  echo "  git push origin HEAD && git push origin ${TAG}"
+  REFS=(HEAD "refs/tags/$TAG")
+fi
+
+if [[ "$DO_PUSH" == "--push" ]]; then
+  echo "== [4/4] 推送 ${REFS[*]} =="
+  git push --atomic origin "${REFS[@]}"
+else
+  echo "== [4/4] 已在本地创建标签 ${TAG}（未推送） =="
+  echo "  git push --atomic origin ${REFS[*]}"
 fi

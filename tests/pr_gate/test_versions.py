@@ -216,6 +216,57 @@ class VersionGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "必须大于当前版本号"):
                 bumper.bump_all(root, requested_vn="1.8.99", raw_changelog="x")
 
+    def test_fork_release_keeps_upstream_baseline(self):
+        import json
+        import pathlib
+        import shutil
+        import subprocess
+        import tempfile
+        from scripts import bump_version_files as bumper
+
+        project = pathlib.Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            package = "app/src/main/java/com/chekayo/feishuantirecall/"
+            for name in ("version.json", "version-api102.json", "app/src/main/AndroidManifest.xml",
+                         package + "AntiRecall.java", package + "ModuleBuild.java"):
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(project / name, target)
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+            git("init", "-q", "-b", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            git("remote", "add", "origin", "git@github.com:example/feishukit.git")
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            code, version = bumper.read_current_manifest_version(root)
+            version = version.removesuffix("-fork")
+            patch = bumper.compute_next_version_name(version, "")
+            git("tag", f"{code}-{version}")
+            meta = bumper.bump_all(root, raw_changelog="测试", repository=bumper.origin_repository(root))
+            self.assertEqual(meta["tag"], f"{code+1}-{patch}-fork")
+            for path, suffix in (("version.json", ""), ("version-api102.json", "-api102")):
+                info = json.loads((root / path).read_text(encoding="utf-8"))
+                self.assertEqual(info["versionName"], patch + "-fork" + suffix)
+                self.assertEqual(info["download"], "https://github.com/example/feishukit/releases/tag/" + meta["tag"])
+                self.assertEqual(info["downloads"], [info["download"]])
+            git("switch", "--detach")
+            git("commit", "-am", "chore(release): test snapshot")
+            git("tag", meta["tag"])
+            git("switch", "main")
+            self.assertEqual(bumper.read_current_manifest_version(root)[0], code)
+            with self.assertRaisesRegex(ValueError, "已存在"):
+                bumper.bump_all(root, requested_vn=patch, raw_changelog="重复", repository="example/feishukit")
+            second = bumper.bump_all(root, raw_changelog="更新", repository="example/feishukit")
+            self.assertEqual(second["vc"], code + 2)
+            self.assertEqual(second["vn"], bumper.compute_next_version_name(patch, "") + "-fork")
+            with self.assertRaises(ValueError):
+                bumper.bump_all(root, raw_changelog="拒绝", repository="bad/repo/slug")
+
 
 if __name__ == "__main__":
     unittest.main()

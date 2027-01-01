@@ -21,7 +21,19 @@ import sys
 REPO_SLUG = "haikow/com.chekayo.feishuantirecall"
 DEFAULT_CHANNEL = "https://t.me/fucklark"
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-TAG_RE = re.compile(r"^(\d+)-(\d+\.\d+\.\d+)(-api102)?$")
+TAG_RE = re.compile(r"^(\d+)-(\d+\.\d+\.\d+)(-fork)?(-api102)?$")
+REPOSITORY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*")
+
+
+def origin_repository(root: pathlib.Path) -> str:
+    url = subprocess.check_output(
+        ["git", "-C", str(root), "remote", "get-url", "--push", "origin"],
+        text=True, encoding="utf-8"
+    ).strip()
+    match = re.fullmatch(r"(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])(.+)", url)
+    if not match:
+        raise ValueError("无法识别 origin 对应的 GitHub 仓库")
+    return match.group(1).removesuffix(".git")
 
 
 def read_current_manifest_version(root: pathlib.Path) -> tuple[int, str]:
@@ -36,7 +48,7 @@ def read_current_manifest_version(root: pathlib.Path) -> tuple[int, str]:
     return int(m_vc.group(1)), vn
 
 
-def scan_git_tags(root: pathlib.Path) -> tuple[int, str, set[str], set[str]]:
+def scan_git_tags(root: pathlib.Path, fork: bool) -> tuple[int, str, set[str], set[str]]:
     """Return (max_base_vc, latest_stable_tag, existing_tags, existing_base_vns)."""
     res = subprocess.run(
         ["git", "-C", str(root), "tag", "-l"],
@@ -62,7 +74,9 @@ def scan_git_tags(root: pathlib.Path) -> tuple[int, str, set[str], set[str]]:
                 continue
             vc = int(m.group(1))
             vn = m.group(2)
-            is_api102 = bool(m.group(3))
+            if bool(m.group(3)) != fork:
+                continue
+            is_api102 = bool(m.group(4))
             base_vc = vc - 1000 if (is_api102 or vc >= 1000) else vc
             existing_vns.add(vn)
             if base_vc > max_base_vc:
@@ -136,24 +150,38 @@ def bump_all(
     requested_vn: str = "",
     raw_changelog: str = "",
     allow_empty_fallback: bool = False,
+    repository: str = REPO_SLUG,
 ) -> dict[str, object]:
+    if not REPOSITORY_RE.fullmatch(repository):
+        raise ValueError("仓库名必须为 owner/repo")
+    fork = repository.lower() != REPO_SLUG.lower()
     cur_vc, cur_vn = read_current_manifest_version(root)
-    max_tag_vc, prev_tag, existing_tags, existing_vns = scan_git_tags(root)
+    max_tag_vc, prev_tag, existing_tags, existing_vns = scan_git_tags(root, fork)
+    if fork:
+        cur_vn = cur_vn.removesuffix("-fork")
+        if prev_tag:
+            previous = TAG_RE.fullmatch(prev_tag).group(2)
+            cur_vn = max(cur_vn, previous, key=lambda name: tuple(map(int, name.split("."))))
+        else:
+            baseline = f"{cur_vc}-{cur_vn}"
+            if baseline in existing_tags:
+                prev_tag = baseline
 
     new_vc = max(cur_vc, max_tag_vc) + 1
     api102_vc = 1000 + new_vc
     new_vn = compute_next_version_name(cur_vn, requested_vn)
-    api102_vn = f"{new_vn}-api102"
-    tag = f"{new_vc}-{new_vn}"
-
-    if new_vn == cur_vn or new_vn in existing_vns or tag in existing_tags:
-        raise ValueError(f"版本号 {new_vn} (或标签 {tag}) 已存在，请使用更新的版本号")
+    if new_vn == cur_vn or new_vn in existing_vns:
+        raise ValueError(f"版本号 {new_vn} 已存在，请使用更新的版本号")
     if tuple(int(x) for x in new_vn.split(".")) <= tuple(int(x) for x in cur_vn.split(".")):
         raise ValueError(f"新版本号 {new_vn} 必须大于当前版本号 {cur_vn}")
 
+    if fork:
+        new_vn += "-fork"
+    api102_vn = f"{new_vn}-api102"
+    tag = f"{new_vc}-{new_vn}"
     changelog = normalize_changelog(root, raw_changelog, prev_tag, allow_empty_fallback)
     summary = changelog.splitlines()[0].lstrip("· ").strip()
-    release_url = f"https://github.com/{REPO_SLUG}/releases/tag/{tag}"
+    release_url = f"https://github.com/{repository}/releases/tag/{tag}"
 
     # 1. AndroidManifest.xml
     mf_path = root / "app/src/main/AndroidManifest.xml"
@@ -193,7 +221,7 @@ def bump_all(
             "versionName": name,
             "changelog": changelog,
             "channel": channel,
-            "downloads": [release_url, channel],
+            "downloads": [release_url] if fork else [release_url, channel],
             "download": release_url,
         }
         if old.get("notice"):
@@ -222,6 +250,7 @@ def bump_all(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Bump FeishuKit dual-variant version files atomically.")
+    ap.add_argument("--repository", help="GitHub owner/repo，默认读取 origin 推送地址")
     ap.add_argument("--root", default=".", help="Repository root directory")
     ap.add_argument("--version", default="", help="Target versionName (X.Y.Z); empty = auto patch +1")
     ap.add_argument("--changelog", default="", help="Changelog text; empty = auto-summarize git commits")
@@ -232,6 +261,7 @@ def main() -> int:
     try:
         meta = bump_all(
             pathlib.Path(args.root).resolve(),
+            repository=args.repository or origin_repository(pathlib.Path(args.root).resolve()),
             requested_vn=args.version,
             raw_changelog=args.changelog,
             allow_empty_fallback=args.allow_empty_changelog,
