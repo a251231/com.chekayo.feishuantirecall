@@ -1355,6 +1355,15 @@ public final class ArchiveMigrationRegressionTest {
             check("集团/事业部甲/唯一工艺组".equals(paths.resolveDisplayDepartment("唯一工艺组", scope.tenant))
                             && "质量科".equals(paths.resolveDisplayDepartment("质量科", scope.tenant)),
                     "resolveDisplayDepartment enriches strictly unique leaf names and leaves ambiguous names untouched");
+
+            // 7. Anti-false-positive guards for position (exclude 职级) & dept_changed (shared path / leaf enrichment)
+            check("".equals(ProfileBulk.resolveProfileFieldTarget("C-777", "职级"))
+                            && "position".equals(ProfileBulk.resolveStandardProfileFieldKey("B-POSITION")),
+                    "job level (职级) does not collide with position field");
+            check(EmploymentEvents.isSubstantiveDeptChange("集团/研发一部", "集团/研发二部")
+                            && !EmploymentEvents.isSubstantiveDeptChange("集团/研发一部", "集团/研发一部 ; 集团/项目组")
+                            && !EmploymentEvents.isSubstantiveDeptChange("研发一部", "集团/研发中心/研发一部"),
+                    "isSubstantiveDeptChange filters multi-dept overlap and leaf-path enrichment noise");
         } finally {
             deleteTree(files);
         }

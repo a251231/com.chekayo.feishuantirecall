@@ -810,6 +810,8 @@ final class OrganizationApiCollector {
                 Object frozen = field(info, "is_frozen");
                 if (frozen != null) row.put("is_frozen", bool(frozen));
             }
+            HashSet<String> standardTargets = new HashSet<String>();
+            HashSet<String> semanticTargets = new HashSet<String>();
             for (Object profileField : list(field(response, "field_orders"))) {
                 String key = string(field(profileField, "key"));
                 String label = i18nString(field(profileField, "i18n_names"));
@@ -819,13 +821,19 @@ final class OrganizationApiCollector {
                     Integer count = fieldCounts.get(key);
                     fieldCounts.put(key, count == null ? 1 : count + 1);
                 }
-                String target = ProfileBulk.resolveProfileFieldTarget(key, label);
+                String stdTarget = ProfileBulk.resolveStandardProfileFieldKey(key);
+                boolean isStandard = !stdTarget.isEmpty();
+                String target = isStandard ? stdTarget : ProfileBulk.resolveProfileFieldTarget(key, label);
                 if (target.isEmpty()) continue;
                 String value = ProfileBulk.flat(raw);
                 if (value.isEmpty()) continue;
                 if ("department".equals(target)) {
                     row.put("department", ProfileBulk.preferDeeperDepartment(row.optString("department", ""), value));
-                } else {
+                } else if (isStandard) {
+                    standardTargets.add(target);
+                    row.put(target, value);
+                } else if (!standardTargets.contains(target) && semanticTargets.add(target)) {
+                    // 语义兜底字段绝不覆盖标准键结果，也不在同一响应内被后出现字段反复覆盖。
                     row.put(target, value);
                 }
             }
