@@ -45,22 +45,14 @@ public class ProfileBulk {
 
     /** 统一识别飞书标准字段键与企业自定义字段 i18n 展示名，返回 profiles.json 目标字段名。 */
     public static String resolveProfileFieldTarget(String pbKey, String i18nLabel) {
-        if (pbKey != null && !pbKey.isEmpty()) {
-            if (SEC_DEPT.equals(pbKey)) return "department";
-            if (SEC_TITLE.equals(pbKey) || SEC_POSITION.equals(pbKey)) return "position";
-            if (SEC_JOBNO.equals(pbKey) || SEC_EMPID.equals(pbKey)) return "employee_id";
-            if (SEC_LEADER.equals(pbKey)) return "leader";
-            if (SEC_EMAIL.equals(pbKey) || SEC_EMAIL_2.equals(pbKey)) return "email";
-            if (SEC_PHONE.equals(pbKey)) return "phone";
-            if (SEC_NICK.equals(pbKey)) return "nickname";
-            if (SEC_CITY.equals(pbKey)) return "city";
-            if (SEC_STATION.equals(pbKey)) return "station";
-        }
+        String byKey = resolveStandardProfileFieldKey(pbKey);
+        if (!byKey.isEmpty()) return byKey;
         if (i18nLabel != null && !i18nLabel.isEmpty()) {
             String t = clean(i18nLabel);
             String lower = t.toLowerCase(java.util.Locale.ROOT);
+            // 注意：不把「职级」归入 position，避免同卡存在「职务 + 职级」时相互覆盖触发虚假职务变动。
             if ("职务".equals(t) || "岗位".equals(t) || "职位".equals(t) || "岗位名称".equals(t)
-                    || "职级".equals(t) || "职务名称".equals(t)
+                    || "职务名称".equals(t)
                     || "job title".equals(lower) || "title".equals(lower) || "position".equals(lower)) {
                 return "position";
             }
@@ -92,6 +84,21 @@ public class ProfileBulk {
                 return "station";
             }
         }
+        return "";
+    }
+
+    /** 仅匹配飞书协议标准键（优先级高于自定义 i18n_names 兜底）。 */
+    public static String resolveStandardProfileFieldKey(String pbKey) {
+        if (pbKey == null || pbKey.isEmpty()) return "";
+        if (SEC_DEPT.equals(pbKey)) return "department";
+        if (SEC_TITLE.equals(pbKey) || SEC_POSITION.equals(pbKey)) return "position";
+        if (SEC_JOBNO.equals(pbKey) || SEC_EMPID.equals(pbKey)) return "employee_id";
+        if (SEC_LEADER.equals(pbKey)) return "leader";
+        if (SEC_EMAIL.equals(pbKey) || SEC_EMAIL_2.equals(pbKey)) return "email";
+        if (SEC_PHONE.equals(pbKey)) return "phone";
+        if (SEC_NICK.equals(pbKey)) return "nickname";
+        if (SEC_CITY.equals(pbKey)) return "city";
+        if (SEC_STATION.equals(pbKey)) return "station";
         return "";
     }
 

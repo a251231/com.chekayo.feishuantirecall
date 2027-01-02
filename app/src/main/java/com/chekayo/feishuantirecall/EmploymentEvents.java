@@ -176,7 +176,7 @@ public final class EmploymentEvents {
                     appendEvent(state, events, TYPE_JOINED, id, name, "", afterInfo, now);
                     changed = true;
                 } else if (seenInRosterBefore && !prevResigned && !curResigned
-                        && inRoster && !prevDept.isEmpty() && !curDept.isEmpty() && !prevDept.equals(curDept)) {
+                        && inRoster && isSubstantiveDeptChange(prevDept, curDept)) {
                     appendEvent(state, events, TYPE_DEPT_CHANGED, id, name, prevDept, curDept, now);
                     changed = true;
                 }
@@ -468,6 +468,38 @@ public final class EmploymentEvents {
 
     private static boolean sameState(Object existing, JSONObject next) {
         return existing instanceof JSONObject && existing.toString().equals(next.toString());
+    }
+
+    /**
+     * 实质性调岗判定：
+     * - 过滤空值补齐；
+     * - 过滤多部门兼职成员仅增减兼职分支但仍保留共同主归属路径的波动；
+     * - 过滤旧单级末级名补全为含该末级的完整多级路径（如「研发组」->「集团/研发中心/研发组」）。
+     */
+    static boolean isSubstantiveDeptChange(String prevDept, String curDept) {
+        String a = normalizeDept(prevDept);
+        String b = normalizeDept(curDept);
+        if (a.isEmpty() || b.isEmpty() || a.equals(b)) return false;
+        List<String> prevPaths = splitDeptPaths(a);
+        List<String> curPaths = splitDeptPaths(b);
+        if (prevPaths.isEmpty() || curPaths.isEmpty()) return false;
+        for (String p : prevPaths) {
+            for (String c : curPaths) {
+                if (p.equals(c)) return false;
+                if (p.indexOf('/') < 0 && c.endsWith("/" + p)) return false;
+                if (c.indexOf('/') < 0 && p.endsWith("/" + c)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<String> splitDeptPaths(String normalized) {
+        List<String> out = new ArrayList<String>();
+        for (String part : normalized.split("\\s*;\\s*")) {
+            String t = part.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
     }
 
     private static String normalizeText(String raw) {

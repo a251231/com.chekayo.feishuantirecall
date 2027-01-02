@@ -348,17 +348,24 @@ public final class ProfileCardSyncHelper {
             Object orders = getFieldValue(response, "field_orders");
             if (orders instanceof List) {
                 List<?> list = (List<?>) orders;
+                Set<String> standardTargets = new HashSet<String>();
+                Set<String> semanticTargets = new HashSet<String>();
                 for (int i = 0; i < list.size(); i++) {
                     Object pf = list.get(i);
                     String k = asTrimmedString(getFieldValue(pf, "key"));
                     String label = asTrimmedString(getFieldValue(pf, "i18n_names"));
-                    String target = profileFieldKey(k, label);
+                    String stdTarget = ProfileBulk.resolveStandardProfileFieldKey(k);
+                    boolean isStandard = !stdTarget.isEmpty();
+                    String target = isStandard ? stdTarget : profileFieldKey(k, label);
                     if (target.isEmpty()) continue;
                     String flatVal = ProfileBulk.flat(asTrimmedString(getFieldValue(pf, "json_field_val")));
                     if (!flatVal.isEmpty()) {
                         if ("department".equals(target)) {
                             row.put(target, ProfileBulk.preferDeeperDepartment(row.optString(target, ""), flatVal));
-                        } else {
+                        } else if (isStandard) {
+                            standardTargets.add(target);
+                            row.put(target, flatVal);
+                        } else if (!standardTargets.contains(target) && semanticTargets.add(target)) {
                             row.put(target, flatVal);
                         }
                     }
